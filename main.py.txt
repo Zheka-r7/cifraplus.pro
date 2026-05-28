@@ -1,0 +1,82 @@
+import os
+import xml.etree.ElementTree as ET
+from io import BytesIO
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import StreamingResponse
+
+app = FastAPI(title="MoySklad XML KIZ Cloud Service")
+
+def process_xml_logic(src_content: bytes, donor_content: bytes):
+    """Логика переноса КИЗ из вашего исходного кода"""
+    # Парсим файлы из памяти
+    donor_tree = ET.ElementTree(ET.fromstring(donor_content))
+    donor_root = donor_tree.getroot()
+    
+    kiz_map = {}
+    # 1. Поиск КИЗов в доноре
+    for item in donor_root.iter():
+        articul = item.get("АртикулТов") or item.get("КодТов")
+        if articul:
+            kiz_node = item.find(".//НомСредИдентТов")
+            if kiz_node is not None:
+                kiz_map[articul] = kiz_node
+
+    if not kiz_map:
+        return None, "В файле-доноре не найдено блоков с артикулами и КИЗами."
+
+    # 2. Обновление исходного файла
+    src_tree = ET.ElementTree(ET.fromstring(src_content))
+    src_root = src_tree.getroot()
+    updated_count = 0
+
+    for item in src_root.iter():
+        item_code = item.get("КодТов")
+        if item_code and item_code in kiz_map:
+            target_parent = item.find(".//ДопСведТов")
+            if target_parent is None:
+                target_parent = ET.SubElement(item, "ДопСведТов")
+            
+            old_kiz = target_parent.find("НомСредИдентТов")
+            if old_kiz is not None:
+                target_parent.remove(old_kiz)
+            
+            target_parent.append(kiz_map[item_code])
+            updated_count += 1
+
+    if updated_count == 0:
+        return None, "Совпадений по артикулам не найдено."
+
+    # 3. Запись результата в буфер
+    output = BytesIO()
+    src_tree.write(output, encoding="utf-8", xml_declaration=True)
+    output.seek(0)
+    return output, updated_count
+
+@app.post("/transfer-kiz/")
+async def transfer_kiz_api(src_file: UploadFile = File(...), donor_file: UploadFile = File(...)):
+    """Эндпоинт для загрузки файлов и получения результата"""
+    try:
+        src_data = await src_file.read()
+        donor_data = await donor_file.read()
+        
+        result_buffer, message = process_xml_logic(src_data, donor_data)
+        
+        if result_buffer is None:
+            raise HTTPException(status_code=400, detail=message)
+
+        filename = f"RESULT_{src_file.filename}"
+        return StreamingResponse(
+            result_buffer, 
+            media_type="application/xml",
+            headers={"Content-Disposition": f"attachment; filename={filename}"}
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/")
+def health_check():
+    return {"status": "Cloud KIZ Processor is Active"}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

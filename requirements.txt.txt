@@ -1,0 +1,3 @@
+    fastapi 8e697a36771b75518698f1d410fb1a3ed662d7d7
+    uvicorn
+    python-multipart
